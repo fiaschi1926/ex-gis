@@ -1,0 +1,209 @@
+2. Modellazione dei dati
+
+CREATE TABLE market.users(
+	id INTEGER primary key,
+	username VARCHAR(255),
+	posizione GEOMETRY
+)
+
+CREATE TABLE market.listings (
+    id INTEGER PRIMARY KEY,
+    user_id INTEGER,
+    titolo VARCHAR(255),
+    prezzo DOUBLE PRECISION,
+    posizione GEOMETRY,
+    data_creazione DATE,
+    CONSTRAINT fk_user FOREIGN KEY (user_id) REFERENCES market.users(id)
+);
+
+
+CREATE TABLE market.areas (
+    id INTEGER PRIMARY KEY,
+    nome_area VARCHAR(255),
+	tipo_area VARCHAR(50),
+    geometria GEOMETRY
+);
+
+
+INDICI
+
+CREATE INDEX idx_users_posizione
+ON market.users
+USING GIST (posizione);
+
+CREATE INDEX idx_listings_posizione
+ON market.listings
+USING GIST (posizione);
+
+CREATE INDEX idx_areas_geometria
+ON market.areas
+USING GIST (geometria);
+
+
+SEQUENZE:
+
+CREATE SEQUENCE market.users_id_seq;
+ALTER TABLE market.users
+ALTER COLUMN id SET DEFAULT nextval('market.users_id_seq');
+
+
+CREATE SEQUENCE market.listings_id_seq;
+ALTER TABLE market.listings
+ALTER COLUMN id SET DEFAULT nextval('market.listings_id_seq');
+
+
+
+CREATE SEQUENCE market.areas_id_seq;
+ALTER TABLE market.areas
+ALTER COLUMN id SET DEFAULT nextval('market.areas_id_seq');
+
+
+
+
+POPOLAMENTO:
+
+INSERT INTO market.users (username, posizione)
+SELECT 'Utente ' || i,
+       ST_SetSRID(ST_MakePoint(
+           random() * (1600000 - 1200000) + 1200000,  -- X
+           random() * (5200000 - 4600000) + 4600000   -- Y
+       ), 3003)
+FROM generate_series(1, 500) AS s(i);
+
+
+INSERT INTO market.listings (user_id, titolo, prezzo, posizione, data_creazione)
+SELECT
+    floor(random() * 500 + 1)::int AS user_id,
+    'Luogo ' || i AS titolo,
+    round((random() * 1000)::numeric, 2) AS prezzo,
+    ST_SetSRID(
+        ST_MakePoint(
+            random() * (1600000 - 1200000) + 1200000,
+            random() * (5200000 - 4600000) + 4600000
+        ),
+    3003),
+    CURRENT_DATE - (random() * 365)::int
+FROM generate_series(1, 3000) AS s(i);
+
+
+
+
+
+-- Aree casuali (quadrati di ~10 km)
+INSERT INTO market.areas (nome_area, tipo_area,geometria)
+SELECT
+    'area ' || i AS nome_area,
+	'tipo ' || i AS tipo_area,
+    ST_SetSRID(
+        ST_MakePolygon(
+            ST_MakeLine(ARRAY[
+                ST_MakePoint(x, y),
+                ST_MakePoint(x + 10000, y),
+                ST_MakePoint(x + 10000, y + 10000),
+                ST_MakePoint(x, y + 10000),
+                ST_MakePoint(x, y)  -- chiusura del poligono
+            ])
+        ), 3003
+    ) AS posizione
+FROM (
+    SELECT
+        i,
+        random() * (1600000 - 1200000) + 1200000 AS x,
+        random() * (5200000 - 4600000) + 4600000 AS y
+    FROM generate_series(1, 300) AS s(i)
+) AS base;
+
+
+
+4.1
+SELECT ST_AsText(posizione) FROM market.users
+WHERE id = 3
+
+-- POINT(1352464.4918575701 5128036.3745404715)
+
+
+SELECT *
+FROM market.listings
+WHERE ST_DWithin(
+    posizione,
+    ST_SetSRID(
+        ST_GeomFromText('POINT(1352464.4918575701 5128036.3745404715)'),
+        3003
+    ),
+    10000
+);
+
+
+
+4.2
+
+SELECT l.*
+FROM market.listings l
+WHERE ST_Intersects(l.posizione, (SELECT geometria FROM market.areas WHERE id = 5 ));
+
+
+
+4.3
+
+SELECT u.*
+FROM market.users u
+WHERE ST_Intersects(u.posizione, (SELECT geometria FROM market.areas WHERE id = 5 ));
+
+
+4.4
+SELECT a.id AS area_id,
+       a.nome_area,
+       l.*
+FROM market.areas a
+JOIN market.listings l
+  ON ST_INTERSECTS(l.posizione, a.geometria)
+WHERE l.prezzo > (SELECT AVG(prezzo) FROM market.listings);
+
+
+4.5
+
+SELECT l.*
+FROM market.listings l
+JOIN market.areas a ON a.id = 5
+WHERE
+    ST_DWithin(l.posizione, a.geometria, 5000)
+    AND NOT ST_Intersects(l.posizione, a.geometria);
+
+
+
+5.1 / 6
+EXPLAIN ANALYZE
+SELECT id, ST_AsText(posizione) AS coords
+FROM market.listings
+WHERE posizione && ST_MakeEnvelope(1200000, 4000000, 1300000, 5000000, 3003);
+
+EXPLAIN ANALYZE
+SELECT id, ST_AsText(posizione) AS coords
+FROM market.listings
+WHERE ST_Intersects (posizione,ST_MakeEnvelope(1200000, 4000000, 1300000, 5000000, 3003))
+
+
+
+
+
+5.2
+SELECT * FROM market.listings l
+join market.users u on u.id = 5
+ORDER BY l.posizione <-> u.posizione
+LIMIT 10
+
+
+
+7
+SELECT l.id
+FROM market.listings l
+WHERE NOT EXISTS (
+    SELECT 1
+    FROM market.areas a
+    WHERE ST_Intersects(l.posizione, a.geometria)
+);
+
+
+
+
+
